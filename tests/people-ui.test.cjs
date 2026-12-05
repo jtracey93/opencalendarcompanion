@@ -87,16 +87,17 @@ function menu(app, person) {
 }
 const person = {
   id: "directory-user", name: "Demo Person",
-  email: "demo@example.com", upn: "demo@signin.example.com",
+  email: "demo@example.com", upn: "demo.signin@signin.example.com",
   phones: ["+1 555 0100"],
 };
+const username = "demo.signin";
 
-test("right-click copies the full username, not email, and preserves Copy email", () => {
+test("right-click copies the username without the domain, and preserves Copy email", () => {
   const app = people();
   const items = menu(app, person);
   items.find((c) => c.textContent === "Copy username").click();
   assert.equal(app.messages.at(-1).type, "copy");
-  assert.equal(app.messages.at(-1).text, person.upn);
+  assert.equal(app.messages.at(-1).text, username);
   assert.equal(app.get("toast").textContent, "Username copied");
   assert.equal(app.get("menu").hidden, true);
   items.find((c) => c.textContent === "Copy email").click();
@@ -108,7 +109,7 @@ test("contact details copy username, email, and phone with distinct confirmation
   const app = people();
   const facts = app.run("facts(person)", person);
   for (const [label, value, message] of [
-    ["username", person.upn, "Username copied"],
+    ["username", username, "Username copied"],
     ["email address", person.email, "Email copied"],
     ["phone number", person.phones[0], "Number copied"],
   ]) {
@@ -130,9 +131,9 @@ test("missing usernames do not fall back to email, while usernames without email
   }
   const contact = { ...person, email: null };
   menu(app, contact).find((c) => c.textContent === "Copy username").click();
-  assert.equal(app.messages.at(-1).text, person.upn);
+  assert.equal(app.messages.at(-1).text, username);
   copyButton(app.run("facts(person)", contact), "Copy username").click();
-  assert.equal(app.messages.at(-1).text, person.upn);
+  assert.equal(app.messages.at(-1).text, username);
 });
 
 test("opening a contact adds the username when directory details arrive", async () => {
@@ -142,9 +143,9 @@ test("opening a contact adds the username when directory details arrive", async 
   assert.ok(!copyButton(app.get("scroller"), "Copy username"));
   await app.replyOrg(person);
   copyButton(app.get("scroller"), "Copy username").click();
-  assert.equal(app.messages.at(-1).text, person.upn);
+  assert.equal(app.messages.at(-1).text, username);
   const rows = descendants(app.get("scroller")).filter((c) => c.className?.split(" ").includes("person"));
   rows.at(-1).listeners.contextmenu({ preventDefault() {}, clientX: 20, clientY: 20 });
   app.get("menu").children.find((c) => c.textContent === "Copy username").click();
-  assert.equal(app.messages.at(-1).text, person.upn);
+  assert.equal(app.messages.at(-1).text, username);
 });
