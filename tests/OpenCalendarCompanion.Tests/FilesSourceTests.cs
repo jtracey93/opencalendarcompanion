@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using Companion;
@@ -248,12 +249,29 @@ public class FilesSourceTests
     {
         const string manager = "00000000-0000-0000-0000-000000000002";
         const string peer = "00000000-0000-0000-0000-000000000003";
-        var searches = new List<(int Priority, int From, int Size)>();
+        var reportsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var managerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allSearchesStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searches = new ConcurrentQueue<(int Priority, int From, int Size)>();
+        var searchCount = 0;
+        var searchTimeouts = 0;
+        var directoryLookupsOverlapped = 0;
         using var client = new HttpClient(new Handler(async (request, ct) =>
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/v1.0/me/manager") return Json(new { id = manager });
-            if (path == "/v1.0/me/directReports") return Json(new { value = Array.Empty<object>() });
+            if (path == "/v1.0/me/manager")
+            {
+                await reportsStarted.Task.WaitAsync(ct);
+                managerStarted.TrySetResult();
+                return Json(new { id = manager });
+            }
+            if (path == "/v1.0/me/directReports")
+            {
+                reportsStarted.TrySetResult();
+                if (await Task.WhenAny(managerStarted.Task, Task.Delay(500, ct)) == managerStarted.Task)
+                    Interlocked.Exchange(ref directoryLookupsOverlapped, 1);
+                return Json(new { value = Array.Empty<object>() });
+            }
             if (path == $"/v1.0/users/{manager}/directReports") return Json(new { value = new[] { new { id = peer } } });
             if (path.EndsWith("/suggestions")) return Json(new { Groups = Array.Empty<object>() });
             if (Context(request) is { } context) return context;
@@ -264,7 +282,10 @@ public class FilesSourceTests
             var priority = query.Contains("AND NOT (ModifierAADIDs:") ? 2 : query.Contains("NOT (") ? 1 : 0;
             var from = search.GetProperty("from").GetInt32();
             var size = search.GetProperty("size").GetInt32();
-            searches.Add((priority, from, size));
+            searches.Enqueue((priority, from, size));
+            if (Interlocked.Increment(ref searchCount) == 3) allSearchesStarted.TrySetResult();
+            if (await Task.WhenAny(allSearchesStarted.Task, Task.Delay(500, ct)) != allSearchesStarted.Task)
+                Interlocked.Increment(ref searchTimeouts);
             var group = priority switch { 0 => "mine", 1 => "team", _ => "other" };
             var count = from == 5 ? 2 : size;
             return Rows(group, from, count, from == 0);
@@ -276,7 +297,9 @@ public class FilesSourceTests
         Assert.Equal([5, 5, 5], first.Groups.Select(group => group.Files.Count));
         Assert.Equal([5, 5, 5], first.Groups.Select(group => group.Next));
         Assert.All(first.Groups, group => Assert.True(group.More));
-        Assert.Equal([0, 1, 2], searches.Select(search => search.Priority));
+        Assert.Equal(1, directoryLookupsOverlapped);
+        Assert.Equal(0, searchTimeouts);
+        Assert.Equal([0, 1, 2], searches.OrderBy(search => search.Priority).Select(search => search.Priority));
         Assert.All(searches, search => Assert.Equal(5, search.Size));
 
         var other = await source.SearchGroupAsync("*", [], 2, first.Groups[2].Next);

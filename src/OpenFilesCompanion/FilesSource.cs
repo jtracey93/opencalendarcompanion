@@ -137,14 +137,18 @@ public sealed class FilesSource : IDisposable
                 ranking = order;
             }
 
+            var groupQueries = Enumerable.Range(0, 3)
+                .Select(priority => priority == 1 && order.Circle is null
+                    ? Task.FromResult(new GroupQuery([], 0, false))
+                    : QueryGroupAsync(predicate, order, priority, 0, 5, ct))
+                .ToArray();
+            var results = await Task.WhenAll(groupQueries);
             var pages = new List<FileGroupPage>(3);
             var next = new int[3];
             var more = new bool[3];
             for (var priority = 0; priority < 3; priority++)
             {
-                var page = priority == 1 && order.Circle is null
-                    ? new GroupQuery([], 0, false)
-                    : await QueryGroupAsync(predicate, order, priority, 0, 5, ct);
+                var page = results[priority];
                 pages.Add(new FileGroupPage(priority, page.Files, page.Next, page.More, 0, order.Notice));
                 next[priority] = page.Next;
                 more[priority] = page.More;
@@ -308,21 +312,35 @@ public sealed class FilesSource : IDisposable
     private async Task<IReadOnlyList<Guid>> TeamAsync(CancellationToken ct)
     {
         var ids = new List<Guid>();
-        using var reports = await ReadJsonAsync(TokenResource.Graph, "https://graph.microsoft.com/v1.0/me/directReports?$select=id&$top=100", ct);
+        var reportsTask = ReadJsonAsync(TokenResource.Graph,
+            "https://graph.microsoft.com/v1.0/me/directReports?$select=id&$top=100", ct);
+        var managerTask = ManagerIdAsync(ct);
+        await Task.WhenAll(reportsTask, managerTask);
+        using var reports = await reportsTask;
         AddUsers(reports.RootElement, ids);
-        Guid managerId;
-        try
-        {
-            using var manager = await ReadJsonAsync(TokenResource.Graph, "https://graph.microsoft.com/v1.0/me/manager?$select=id", ct);
-            if (!Guid.TryParse(Read(manager.RootElement, "id"), out managerId))
-                throw new RankingUnavailableException("Microsoft did not return your manager's directory ID.");
-        }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return ids; }
-        ids.Add(managerId);
+        var managerId = await managerTask;
+        if (managerId is null) return ids;
+        ids.Add(managerId.Value);
         using var peers = await ReadJsonAsync(TokenResource.Graph,
-            $"https://graph.microsoft.com/v1.0/users/{managerId}/directReports?$select=id&$top=100", ct);
+            $"https://graph.microsoft.com/v1.0/users/{managerId.Value}/directReports?$select=id&$top=100", ct);
         AddUsers(peers.RootElement, ids);
         return ids;
+    }
+
+    private async Task<Guid?> ManagerIdAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var manager = await ReadJsonAsync(TokenResource.Graph,
+                "https://graph.microsoft.com/v1.0/me/manager?$select=id", ct);
+            if (!Guid.TryParse(Read(manager.RootElement, "id"), out var managerId))
+                throw new RankingUnavailableException("Microsoft did not return your manager's directory ID.");
+            return managerId;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
     }
 
     private static void AddUsers(JsonElement response, List<Guid> ids)
