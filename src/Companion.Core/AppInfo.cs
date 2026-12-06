@@ -12,7 +12,7 @@ public sealed record AppInfo(
     Assembly Resources)   // assembly with the embedded wwwroot/* UI
 {
     // Every companion exe that ships in the same release ZIP (see Updater).
-    public static readonly string[] AllIds = ["OpenCalendarCompanion", "OpenPeopleCompanion"];
+    public static readonly string[] AllIds = ["OpenCalendarCompanion", "OpenPeopleCompanion", "OpenFilesCompanion"];
 
     public string DataFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Id);
     public string VirtualHost => "app." + Id.ToLowerInvariant();

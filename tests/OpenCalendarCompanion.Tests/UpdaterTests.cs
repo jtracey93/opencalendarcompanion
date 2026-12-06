@@ -33,9 +33,11 @@ public class UpdaterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void RequiresBothExecutablesBeforeInstalling(bool includesPeople)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void RequiresAllExecutablesBeforeInstalling(bool includesPeople, bool includesFiles)
     {
         var path = Path.GetTempFileName();
         try
@@ -44,9 +46,10 @@ public class UpdaterTests
             {
                 zip.CreateEntry("OpenCalendarCompanion.exe");
                 if (includesPeople) zip.CreateEntry("OpenPeopleCompanion.exe");
+                if (includesFiles) zip.CreateEntry("OpenFilesCompanion.exe");
             }
 
-            if (includesPeople) Updater.ValidateArchive(path);
+            if (includesPeople && includesFiles) Updater.ValidateArchive(path);
             else Assert.Throws<InvalidDataException>(() => Updater.ValidateArchive(path));
         }
         finally { File.Delete(path); }
