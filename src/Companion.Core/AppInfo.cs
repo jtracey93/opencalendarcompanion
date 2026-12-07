@@ -14,6 +14,10 @@ public sealed record AppInfo(
     // Every companion exe that ships in the same release ZIP (see Updater).
     public static readonly string[] AllIds = ["OpenCalendarCompanion", "OpenPeopleCompanion", "OpenFilesCompanion"];
 
+    // Exes an update ZIP must contain. Keep this to the original apps so a future ZIP without a
+    // newer app (e.g. Files) can't strand installs that already have it.
+    public static readonly string[] RequiredIds = ["OpenCalendarCompanion", "OpenPeopleCompanion"];
+
     public string DataFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Id);
     public string VirtualHost => "app." + Id.ToLowerInvariant();
 }
