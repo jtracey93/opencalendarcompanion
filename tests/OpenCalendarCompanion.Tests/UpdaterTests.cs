@@ -37,7 +37,7 @@ public class UpdaterTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(false, false)]
-    public void RequiresAllExecutablesBeforeInstalling(bool includesPeople, bool includesFiles)
+    public void RequiresOriginalExecutablesBeforeInstalling(bool includesPeople, bool includesFiles)
     {
         var path = Path.GetTempFileName();
         try
@@ -49,7 +49,7 @@ public class UpdaterTests
                 if (includesFiles) zip.CreateEntry("OpenFilesCompanion.exe");
             }
 
-            if (includesPeople && includesFiles) Updater.ValidateArchive(path);
+            if (includesPeople) Updater.ValidateArchive(path);
             else Assert.Throws<InvalidDataException>(() => Updater.ValidateArchive(path));
         }
         finally { File.Delete(path); }

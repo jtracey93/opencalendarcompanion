@@ -12,7 +12,14 @@ function load(start, end) {
   if (demo) return Promise.resolve(demoData(start, end));
   const id = nextId++;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
+    const timeout = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("Calendar refresh timed out."));
+    }, 60000);
+    pending.set(id, {
+      resolve: (data) => { clearTimeout(timeout); resolve(data); },
+      reject: (error) => { clearTimeout(timeout); reject(error); },
+    });
     send({ type: "load", id, start: localIso(start), end: localIso(end) });
   });
 }
@@ -29,6 +36,9 @@ if (host) {
       refresh(true);
     } else if (m.type === "shown") {
       onShown();
+    } else if (m.type === "resumed") {
+      refresh(true);
+      state.lastTick = Date.now();
     } else if (m.type === "dock") {
       state.dock = { side: m.side || "", autoHide: m.autoHide === true };
       $("dock").setAttribute("aria-pressed", String(!!state.dock.side));
@@ -37,6 +47,8 @@ if (host) {
       $("dock").setAttribute("aria-label", label);
     } else if (m.type === "teamsAvailable") {
       state.teamsAvailable = m.available === true;
+    } else if (m.type === "keepOpenChanged") {
+      setKeepOpen(m.on, false);
     }
   });
 }
@@ -135,6 +147,8 @@ const state = {
   events: [],
   categories: {},
   loadedAt: 0,
+  refreshVersion: 0,
+  lastTick: Date.now(),
   loading: null,
   error: null,
   query: "",
@@ -144,7 +158,15 @@ const state = {
 };
 
 function parseEvent(e) {
-  return { ...e, s: new Date(e.start), e: new Date(e.end) };
+  return { ...e, s: new Date(e.start), e: new Date(e.end), verifiedAt: Date.now(), version: state.refreshVersion };
+}
+
+const FRESH_FOR = 5 * 60000;
+function canJoin(ev) {
+  return !!state.loadedAt && !state.loading && state.error === null &&
+    !ev.isCancelled && ev.response !== "Declined" &&
+    ev.version === state.refreshVersion && Date.now() - ev.verifiedAt < FRESH_FOR &&
+    Date.now() - state.lastTick < 90000;
 }
 
 async function ensure(force = false) {
@@ -155,7 +177,12 @@ async function ensure(force = false) {
   const range = { start: addDays(need.start, -7), end: addDays(need.start, 35) };
   const req = load(range.start, range.end);
   state.loading = req;
-  if (state.error !== null) { state.error = null; showStatus(null); }
+  state.refreshVersion++;
+  state.search = null;
+  state.error = null;
+  hideMenu();
+  showStatus(state.loadedAt ? "Refreshing calendar; Join is disabled until verified." : null);
+  render(false);
   const slow = setTimeout(() => { if (state.loading === req && !state.loadedAt) showStatus("Signing in to Microsoft 365…"); }, 1500);
   try {
     const data = await req;
@@ -168,7 +195,7 @@ async function ensure(force = false) {
   } catch (err) {
     if (state.loading !== req) return;
     state.error = err.message;
-    showStatus("Couldn't load your calendar.", true);
+    showStatus(state.loadedAt ? "Couldn't refresh. Saved events may be out of date; Join is disabled." : "Couldn't load your calendar.", true);
   } finally {
     clearTimeout(slow);
     if (state.loading === req) state.loading = null;
@@ -177,7 +204,6 @@ async function ensure(force = false) {
 }
 
 function refresh(force) {
-  state.search = null;
   ensure(force);
 }
 
@@ -185,6 +211,7 @@ function onShown() {
   if (Date.now() - state.lastShown > 10 * 60000) select(startOfDay(new Date()), false);
   state.lastShown = Date.now();
   if (!state.loading && Date.now() - state.loadedAt > 60000) ensure(true);
+  state.lastTick = Date.now();
   render(true);
 }
 
@@ -193,6 +220,7 @@ function showStatus(text, retry) {
   el.replaceChildren();
   if (!text) { el.hidden = true; el.className = "status"; return; }
   el.className = retry ? "status is-error" : "status";
+  el.title = retry ? state.error || text : text;
   if (!retry) el.append(h("span", { class: "status-spinner", "aria-hidden": "true" }));
   el.append(h("span", { class: "status-text" }, text));
   if (retry) el.append(" ", h("button", { type: "button", class: "status-action", onclick: () => ensure(true) }, "Try again"));
@@ -278,7 +306,9 @@ function statusClasses(ev) {
 }
 
 function joinButton(ev, iconOnly) {
-  return h("button", { class: "join" + (iconOnly ? " icon-only" : ""), title: "Join", "aria-label": `Join ${ev.subject}`,
+  return h("button", { class: "join" + (iconOnly ? " icon-only" : ""), disabled: !canJoin(ev),
+    title: canJoin(ev) ? "Join" : "Join unavailable until this meeting is verified by a successful refresh.",
+    "aria-label": `Join ${ev.subject}`,
     onclick: (e) => { e.stopPropagation(); join(ev); } }, icon("video"), iconOnly ? null : "Join");
 }
 
@@ -447,12 +477,22 @@ async function renderSearch() {
   $("allDay").replaceChildren();
   if (!state.search) {
     const today = startOfDay(new Date());
-    state.search = { events: null };
+    const search = state.search = { events: null };
+    const version = state.refreshVersion;
     try {
       const data = await load(addDays(today, -30), addDays(today, 90));
-      state.search.events = data.events.map(parseEvent);
-    } catch { state.search = null; }
+      if (state.search !== search) return;
+      search.events = data.events.map((e) => ({ ...parseEvent(e), version }));
+    } catch (err) {
+      if (state.search !== search) return;
+      search.error = err.message;
+    }
     if (state.query) renderSearch();
+    return;
+  }
+  if (state.search.error != null) {
+    $("scroller").replaceChildren(h("div", { class: "empty" }, "Couldn't search your calendar.",
+      h("button", { type: "button", class: "status-action", onclick: () => refresh(true) }, "Try again")));
     return;
   }
   if (!state.search.events) { $("scroller").replaceChildren(h("div", { class: "empty" }, "Searching…")); return; }
@@ -491,6 +531,7 @@ function renderUpNext() {
     h("span", { class: "subject" }, ev.subject),
     ...(started ? [] : [h("span", { class: "when" }, `Starts in ${duration(ev.s - new Date())}`)]));
   el.onclick = () => (ev.joinUrl ? join(ev) : openEvent(ev));
+  el.disabled = !!ev.joinUrl && !canJoin(ev);
   el.setAttribute("aria-label", `${ev.joinUrl ? "Join" : "Open"} ${ev.subject}`);
   attachTooltip(el, ev);
   el.hidden = false;
@@ -611,7 +652,15 @@ function renderPicker() {
 }
 
 // ---------- actions ----------
-function join(ev) { send({ type: "join", url: ev.joinUrl }); }
+function join(ev) {
+  if (!canJoin(ev)) {
+    toast("Refresh your calendar successfully before joining this meeting.");
+    if (!state.loading && state.error === null && ev.version === state.refreshVersion &&
+        !ev.isCancelled && ev.response !== "Declined") refresh(true);
+    return;
+  }
+  send({ type: "join", url: ev.joinUrl });
+}
 // Teams is offered only when its desktop app is installed; otherwise a saved Teams choice opens the web.
 const eventOpener = () => state.opener === "teams" && !state.teamsAvailable ? "web" : state.opener;
 function openEvent(ev) {
@@ -623,11 +672,13 @@ function setOpener(opener) {
   state.opener = opener;
   localStorage.setItem("appointmentOpener", opener);
 }
-function toggleKeepOpen() {
-  state.keepOpen = !state.keepOpen;
-  localStorage.setItem("keepOpen", String(state.keepOpen));
-  send({ type: "keepOpen", on: state.keepOpen });
+function setKeepOpen(on, notifyHost = true) {
+  state.keepOpen = on;
+  try { localStorage.setItem("keepOpen", String(on)); }
+  catch (err) { console.error(err); toast("Couldn't save Keep open setting."); }
+  if (notifyHost) send({ type: "keepOpen", on });
 }
+function toggleKeepOpen() { setKeepOpen(!state.keepOpen); }
 
 function toggleAllDay() {
   const show = !state.showAllDay;
@@ -666,8 +717,11 @@ function hideMenu() { $("menu").hidden = true; }
 function eventMenu(e, ev) {
   e.preventDefault();
   showMenu(e.clientX, e.clientY, [
-    ev.joinUrl && ["Join", () => join(ev)],
-    ev.joinUrl && ["Copy meeting link", () => { send({ type: "copy", text: ev.joinUrl }); toast("Join link copied"); }],
+    ev.joinUrl && ["Join", canJoin(ev) ? () => join(ev) : null],
+    ev.joinUrl && ["Copy meeting link", canJoin(ev) ? () => {
+      if (!canJoin(ev)) { toast("Refresh your calendar successfully before copying this meeting link."); return; }
+      send({ type: "copy", text: ev.joinUrl }); toast("Join link copied");
+    } : null],
     (ev.webLink || eventOpener() !== "web") && [eventOpener() === "teams" ? "Open in Teams" : "Open in Outlook", () => openEvent(ev)],
     ev.organizerEmail && !ev.isOrganizer && ["Email organizer", () => send({ type: "mail", to: ev.organizerEmail, subject: ev.subject })],
   ]);
@@ -680,9 +734,9 @@ $("nextWeek").onclick = () => select(addDays(state.selected, 7));
 $("newEvent").onclick = () => send({ type: "newEvent", opener: eventOpener() });
 const setDock = (side, autoHide = state.dock.autoHide) => send({ type: "dock", side, autoHide });
 $("dock").onclick = () => setDock(state.dock.side ? "" : "right");
-// With Keep open on, drag the header (not its buttons) to move the window.
+// Drag the header (not its buttons) to move the window; moving an undocked popup turns on Keep open.
 $("top").addEventListener("mousedown", (e) => {
-  if (state.keepOpen && e.button === 0 && !e.target.closest("button")) send({ type: "drag" });
+  if (e.button === 0 && !e.target.closest("button")) send({ type: "drag" });
 });
 $("dateHeading").onclick = () => {
   const el = $("monthPicker"), open = el.hidden;
@@ -691,11 +745,13 @@ $("dateHeading").onclick = () => {
   $("dateHeading").setAttribute("aria-expanded", String(open));
 };
 $("viewBtn").onclick = (e) => {
+  if (!$("menu").hidden) { hideMenu(); return; }
   const r = e.currentTarget.getBoundingClientRect();
   const setView = (v) => { state.view = v; localStorage.setItem("view", v); render(true); };
   showMenu(r.left, r.bottom + 4, [["Day", () => setView("day")], ["Agenda", () => setView("agenda")]]);
 };
 $("more").onclick = (e) => {
+  if (!$("menu").hidden) { hideMenu(); return; }
   const r = e.currentTarget.getBoundingClientRect();
   showMenu(r.right - 220, r.bottom + 4, [
     ["Refresh", () => refresh(true)],
@@ -734,7 +790,8 @@ $("search").addEventListener("input", (e) => {
   searchTimer = setTimeout(() => { state.query = e.target.value.trim(); render(true); }, 150);
 });
 
-document.addEventListener("click", (e) => { if (!$("menu").contains(e.target) && !e.target.closest("#viewBtn, #more")) hideMenu(); });
+// mousedown, not click: dragging the header starts a native move that swallows the click.
+document.addEventListener("mousedown", (e) => { if (!$("menu").contains(e.target) && !e.target.closest("#viewBtn, #more")) hideMenu(); }, true);
 document.addEventListener("contextmenu", (e) => { if (!e.defaultPrevented && e.target.tagName !== "INPUT") e.preventDefault(); });
 document.addEventListener("keydown", (e) => {
   const inInput = e.target.tagName === "INPUT";
@@ -750,12 +807,16 @@ document.addEventListener("keydown", (e) => {
   else if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("search").focus(); }
 });
 $("scroller").addEventListener("scroll", hideTooltip, { passive: true });
-addEventListener("blur", hideTooltip);
+addEventListener("blur", () => { hideTooltip(); hideMenu(); });
 dark.addEventListener("change", () => render());
 addEventListener("resize", () => render());
 
-setInterval(() => { if (!state.query) render(); }, 60000);
-setInterval(() => ensure(true), 5 * 60000);
+setInterval(() => {
+  const now = Date.now(), delayed = now - state.lastTick >= 90000;
+  state.lastTick = now;
+  if (delayed || (!state.loading && now - state.loadedAt >= FRESH_FOR)) refresh(true);
+  else render();
+}, 60000);
 
 render(true);
 send({ type: "getTeamsAvailable" });
